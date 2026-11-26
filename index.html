@@ -601,8 +601,8 @@
       <div class="form-row" style="margin-bottom:14px">
         <div class="form-group" style="flex:2">
           <label>Dienstplan-Zugangsschlüssel</label>
-          <input type="password" id="s-dispo-token" placeholder="github_pat_…" autocomplete="off">
-          <div class="hint">Der Dienstplan ist aus Datenschutzgründen geschützt. Den Schlüssel bekommst du von Viktor — einmal eintragen, er bleibt auf diesem Gerät gespeichert.</div>
+          <input type="password" id="s-dispo-token" placeholder="dein persönlicher Dienstplan-Schlüssel" autocomplete="off">
+          <div class="hint">Das ist dein persönlicher Schlüssel aus deinem Dienstplan-Link (der Teil hinter „/p/"). Den bekommst du von Viktor — einmal eintragen, er bleibt auf diesem Gerät gespeichert.</div>
         </div>
       </div>
       <div id="clients-container"></div>
@@ -2411,9 +2411,13 @@ function _confirmMonthPick() {
 }
 
 // ── Dienstplan-Import aus Pflegedisposition ──────────────────────────────────
-// Dienstplan liegt aus Datenschutzgründen in einem PRIVATEN Repository —
-// Zugriff nur mit Zugangsschlüssel (Einstellungen → Dienstplan-Zugangsschlüssel).
-const DISPO_API_URL = 'https://api.github.com/repos/Webervik/dispo-daten/contents/daten.json';
+// Der Dienstplan liegt auf dem eigenen Server (dispo.viktor-weber.com). Jede
+// Pflegerin greift mit ihrem PERSÖNLICHEN Zugangsschlüssel zu — das ist der
+// Token aus ihrem Dienstplan-Link (der Teil nach „/p/"). Der Server liefert
+// darüber nurses + assignments und erkennt die Pflegerin selbst (Feld „me"),
+// daher ist kein Namensabgleich mehr nötig.
+const DISPO_API_BASE = 'https://dispo.viktor-weber.com';
+const dispoPlanUrl = token => `${DISPO_API_BASE}/api/nurse/${encodeURIComponent(token)}/plan`;
 let _dispoPreselectedMonth = '';
 
 // Zuordnung: Name der Pflegerin im Dienstplan → Name, unter dem in der Rechnungsapp
@@ -2485,36 +2489,35 @@ async function loadDispoShifts(yearMonth) {
   }
 
   try {
-    const res = await fetch(DISPO_API_URL + '?t=' + Date.now(), {
-      headers: { 'Accept': 'application/vnd.github.raw+json', 'Authorization': 'Bearer ' + dispoToken },
+    const res = await fetch(dispoPlanUrl(dispoToken) + '?t=' + Date.now(), {
       cache: 'no-store'
     });
-    if (res.status === 401 || res.status === 403 || res.status === 404) {
-      // Genaue Unterscheidung, damit Viktor die Ursache sofort sieht:
-      // 401 = Schlüssel falsch/abgelaufen · 404 = Schlüssel gültig, hat aber
-      // keinen Zugriff auf das private Repo (falscher Repo-Bereich beim Erstellen)
-      // · 403 = Zugriff verweigert (fehlende Contents-Leseberechtigung).
-      const hinweis = res.status === 404
-        ? 'Der Schlüssel hat keinen Zugriff auf den Dienstplan. Beim Erstellen muss „Only select repositories → dispo-daten" gewählt sein (nicht „Public repositories").'
-        : res.status === 403
-        ? 'Der Schlüssel darf den Dienstplan nicht lesen. Beim Erstellen muss unter Permissions „Contents: Read-only" gesetzt sein.'
-        : 'Der Schlüssel ist ungültig oder abgelaufen.';
-      statusEl.textContent = `${hinweis} (Fehler ${res.status}) Bitte bei Viktor melden.`;
+    if (res.status === 404) {
+      // Der Server kennt diesen Token nicht (oder er wurde widerrufen).
+      statusEl.textContent = 'Der Zugangsschlüssel ist ungültig oder wurde widerrufen. Bitte den persönlichen Dienstplan-Link bei Viktor erfragen.';
       console.warn('Dispo-Zugriff verweigert – HTTP', res.status);
       return;
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
 
-    const nurse = (data.nurses || []).find(n => {
-      const dispoName = (n.name || '').trim();
-      const fullName  = DISPO_NAME_MAP[dispoName] || dispoName;
-      return fullName.toLowerCase() === nurseName || dispoName.toLowerCase() === nurseName;
-    });
-    if (!nurse) {
+    // Der Server erkennt die Pflegerin am Token selbst (Feld „me") — das ist der
+    // zuverlässigste Weg und unabhängig von der Schreibweise des Namens. Nur falls
+    // „me" fehlen sollte, wird ersatzweise über den Namen abgeglichen.
+    let nurseId = data.me || null;
+    if (!nurseId) {
+      const nurse = (data.nurses || []).find(n => {
+        const dispoName = (n.name || '').trim();
+        const fullName  = DISPO_NAME_MAP[dispoName] || dispoName;
+        return fullName.toLowerCase() === nurseName || dispoName.toLowerCase() === nurseName;
+      });
+      nurseId = nurse ? nurse.id : null;
+    }
+    if (!nurseId) {
       statusEl.textContent = `Keine Pflegerin mit dem Namen „${settings.name}" im Dienstplan gefunden.`;
       return;
     }
+    const nurse = { id: nurseId };
 
     const assignments = data.assignments || {};
     const found = [];
